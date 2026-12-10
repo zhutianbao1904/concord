@@ -4,7 +4,11 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{CertificateError, DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{
+    CertificateError, DigitallySignedStruct, Error, InconsistentKeys, RootCertStore,
+    SignatureScheme,
+};
 
 use crate::ctx::BuildError;
 
@@ -78,6 +82,7 @@ pub(super) fn config(
     let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
         .map_err(|e| invalid("ca", e))?;
+    let key_provider = provider.key_provider;
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| invalid("TLS", e))?
@@ -91,9 +96,26 @@ pub(super) fn config(
             .map_err(|e| invalid("client certificate", e))?;
         let key =
             PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(|e| invalid("client key", e))?;
-        builder
-            .with_client_auth_cert(chain, key)
-            .map_err(|e| invalid("client certificate/key", e))?
+        // VPN Gate (and mihomo profiles built on it) ships an X.509 v1 client
+        // certificate. rustls's `with_client_auth_cert` rejects it while
+        // checking that cert and key match, because webpki only parses v3
+        // end-entity certificates (UnsupportedCertVersion). The certificate
+        // itself is sent to the server as opaque DER and the handshake
+        // signature only needs the key, so build the CertifiedKey directly
+        // and tolerate that one parse failure in the match check; a real
+        // key mismatch is still an error. This keeps OpenVPN home-broadband
+        // nodes working in the Concord core, as they do in mihomo.
+        let signing_key = key_provider
+            .load_private_key(key)
+            .map_err(|e| invalid("client key", e))?;
+        let certified = CertifiedKey::new(chain, signing_key);
+        match certified.keys_match() {
+            Ok(()) | Err(Error::InconsistentKeys(InconsistentKeys::Unknown)) => {}
+            Err(Error::InvalidCertificate(CertificateError::Other(other)))
+                if other.to_string().contains("UnsupportedCertVersion") => {}
+            Err(e) => return Err(invalid("client certificate/key", e)),
+        }
+        builder.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(certified)))
     };
     config.enable_sni = false;
     config.resumption = rustls::client::Resumption::disabled();
