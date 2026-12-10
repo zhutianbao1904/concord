@@ -1,6 +1,8 @@
 name: latency-harness
 
 on:
+  push:
+    branches: [latency-harness]
   workflow_dispatch:
     inputs:
       rounds:
