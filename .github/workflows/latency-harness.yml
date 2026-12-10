@@ -10,7 +10,7 @@ on:
       sleep_secs:
         default: '0'
       nodes:
-        default: '家宽JP,家宽JP-2,家宽KR'
+        default: '优选JP-269,家宽JP,家宽JP-2'
       unified:
         default: 'false'
 
@@ -57,7 +57,7 @@ jobs:
       - name: Run latency harness
         env:
           LATENCY_CONFIG: /tmp/harness.yaml
-          LATENCY_NODES: ${{ inputs.nodes || '家宽JP,家宽JP-2,家宽KR' }}
+          LATENCY_NODES: ${{ inputs.nodes || '优选JP-269,家宽JP,家宽JP-2' }}
           LATENCY_ROUNDS: ${{ inputs.rounds || '4' }}
           LATENCY_SLEEP_SECS: ${{ inputs.sleep_secs || '0' }}
         run: |
