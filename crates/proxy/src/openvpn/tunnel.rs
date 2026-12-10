@@ -12,7 +12,7 @@ use concord_platform::UDP_BATCH;
 use gotatun::packet::{Packet, PacketBufPool};
 use gotatun::tun::IpSend;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::config::Config;
@@ -26,6 +26,8 @@ use crate::stack::{Stack, StackConfig, StackDriver, StackRecv, StackSend};
 use crate::wireguard::dns::RemoteDns;
 
 const CONTROL_QUEUE: usize = 64;
+/// Idle check cadence for retiring a tunnel that carries no flow; two quiet ticks retire.
+const IDLE_TICK: Duration = Duration::from_secs(60);
 const LZO_NONE: u8 = 0xFA;
 const LZO_COMPRESSED: u8 = 0x66;
 
@@ -188,6 +190,38 @@ pub(super) fn keepalive_timers(
         config.ping.or_else(|| pushed(push.ping)),
         config.ping_restart.or_else(|| pushed(push.ping_restart)),
     )
+}
+
+/// Tears the tunnel down after it has carried no flow for two ticks, mirroring WireGuard:
+/// an idle node then costs nothing, and the next dial re-picks its dialer-proxy front
+/// instead of staying pinned to the front chosen when the tunnel was established (which,
+/// after a mass delay test, is every tested home node at once).
+pub(super) fn watch_idle<F>(tunnel: &Arc<Tunnel>, tasks: &Tasks, retire: F)
+where
+    F: Fn(&Arc<Tunnel>) + Send + 'static,
+{
+    let weak = Arc::downgrade(tunnel);
+    let stop = tunnel.stop.clone();
+    tasks.spawn(async move {
+        let mut quiet = false;
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = sleep(IDLE_TICK) => {}
+            }
+            let Some(tunnel) = weak.upgrade() else { return };
+            if !tunnel.usable() {
+                retire(&tunnel);
+                return;
+            }
+            let idle = tunnel.stack.active() == 0;
+            if idle && quiet {
+                retire(&tunnel);
+                return;
+            }
+            quiet = idle;
+        }
+    });
 }
 
 pub(super) fn lzo_prefix(lzo: bool) -> &'static [u8] {

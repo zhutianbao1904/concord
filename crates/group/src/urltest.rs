@@ -264,6 +264,9 @@ impl Outbounds {
                     let results = &results;
                     async move {
                         if check.version() == version {
+                            // Bound aggregate background probing across checks; the
+                            // per-probe timeout starts once a permit is held.
+                            let _permit = self.shared.probe_permits.acquire().await;
                             let outcome = self
                                 .url_test_node(node, url, expected, timeout, History::Configured)
                                 .await;

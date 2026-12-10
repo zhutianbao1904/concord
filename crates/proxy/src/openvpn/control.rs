@@ -147,7 +147,7 @@ impl Control {
         }
     }
 
-    async fn send(&mut self, packet: &ControlPacket) -> io::Result<()> {
+    fn packet_bytes(&mut self, packet: &ControlPacket) -> io::Result<Vec<u8>> {
         let header = packet.header();
         let plain = packet.plain();
         let mut out = match &self.config.wrap {
@@ -171,6 +171,11 @@ impl Control {
         {
             out.extend_from_slice(wrapped);
         }
+        Ok(out)
+    }
+
+    async fn send(&mut self, packet: &ControlPacket) -> io::Result<()> {
+        let out = self.packet_bytes(packet)?;
         self.link.send(&out).await
     }
 
@@ -192,7 +197,9 @@ impl Control {
     }
 
     /// Sends what TLS wrote as control messages, then a dedicated ACK for whatever no
-    /// message carried.
+    /// message carried. The whole flight goes out in one `send_all`: per-chunk writes
+    /// become per-chunk WebSocket messages on a dialer-proxy carrier, and the far leg's
+    /// Nagle/delayed-ACK interaction can add a quantum to each handshake flight.
     async fn flush(&mut self) -> io::Result<()> {
         let mut out = Vec::new();
         if let Some(tls) = &mut self.tls {
@@ -200,13 +207,21 @@ impl Control {
                 tls.write_tls(&mut out)?;
             }
         }
+        let mut packets = Vec::new();
         for chunk in out.chunks(TLS_CHUNK) {
-            self.send_message(CONTROL, chunk.to_vec()).await?;
+            let packet = self.reliable.message(CONTROL, chunk.to_vec());
+            packets.push(self.packet_bytes(&packet)?);
         }
         if let Some(ack) = self.reliable.ack_packet() {
-            self.send(&ack).await?;
+            packets.push(self.packet_bytes(&ack)?);
         }
-        Ok(())
+        if packets.is_empty() {
+            return Ok(());
+        }
+        if !self.link.is_tcp() && self.retransmit_at.is_none() {
+            self.retransmit_at = Some(Instant::now() + RETRANSMIT);
+        }
+        self.link.send_all(&packets).await
     }
 
     /// mihomo's control read: a packet counts only from the server's session, on this key
@@ -345,6 +360,7 @@ impl Control {
     async fn key_exchange(
         &mut self,
         deadline: Option<Instant>,
+        push_request: bool,
     ) -> io::Result<(super::keys::KeyMaterial, Instant)> {
         self.start_tls()?;
         self.flush().await?;
@@ -359,6 +375,12 @@ impl Control {
             peer_info: &self.config.peer_info,
         });
         self.write_tls(&encoded)?;
+        if push_request {
+            // Pipeline the push request with the key record: TLS plaintext is a stream,
+            // so the server reads it right after authenticating instead of one chain
+            // round trip later. Rekey passes false; it has no push to ask for.
+            self.write_tls(PUSH_REQUEST)?;
+        }
         self.flush().await?;
         let server = loop {
             if let Some((server, used)) = parse_server(self.inbox.buf())? {
@@ -440,9 +462,7 @@ impl Control {
         while self.reliable.remote.is_none() {
             self.pump(deadline).await?;
         }
-        let (material, established) = self.key_exchange(deadline).await?;
-        self.write_tls(PUSH_REQUEST)?;
-        self.flush().await?;
+        let (material, established) = self.key_exchange(deadline, true).await?;
         let push = self.read_push(deadline, established, REKEY_TIMEOUT).await?;
         if push.prefixes.is_empty() {
             return Err(io::Error::new(
@@ -507,7 +527,7 @@ impl Control {
         self.retransmit_at = None;
         self.send_message(SOFT_RESET, Vec::new()).await?;
         let deadline = Instant::now() + REKEY_TIMEOUT;
-        let (material, established) = self.key_exchange(Some(deadline)).await?;
+        let (material, established) = self.key_exchange(Some(deadline), false).await?;
         let push = self
             .push
             .clone()

@@ -16,6 +16,10 @@ use crate::node::{Egress, resolve_server};
 
 const FRAME_LIMIT: usize = u16::MAX as usize;
 const TCP_BUFFER: usize = 2 * (2 + FRAME_LIMIT);
+/// One write becomes one WebSocket message / TLS record on a dialer-proxy carrier, and a
+/// WebSocket peer forwards whole messages, so a 64-packet batch must not go out as one
+/// ~99 KiB write: the first packet would wait for the last byte before being forwarded.
+const TCP_WRITE_CHUNK: usize = 16 * 1024;
 
 /// The connection to the OpenVPN server, the sending side. UDP send errors drop the
 /// datagram, as mihomo's datagram writer does; the reliable layer and ping-restart cover
@@ -144,7 +148,9 @@ impl Link {
                     frames.extend_from_slice(packet);
                 }
                 let mut write = write.lock().await;
-                write.write_all(&frames).await?;
+                for chunk in frames.chunks(TCP_WRITE_CHUNK) {
+                    write.write_all(chunk).await?;
+                }
                 write.flush().await
             }
         }

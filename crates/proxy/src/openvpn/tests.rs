@@ -470,6 +470,21 @@ fn wrappers_round_trip_between_the_two_ends() {
 }
 
 #[test]
+fn tcp_carrier_defaults_to_a_single_segment_mtu() {
+    assert_eq!(config(|o| o.tcp = true).mtu, 1280);
+    assert_eq!(config(|o| o.tcp = false).mtu, 1500);
+    assert_eq!(
+        config(|o| {
+            o.tcp = true;
+            o.mtu = 1400;
+        })
+        .mtu,
+        1400,
+        "an explicit mtu wins over the TCP default"
+    );
+}
+
+#[test]
 fn options_and_peer_info_match_mihomo() {
     let options = options_string(true, "AES-256-CBC", "SHA1", false);
     for want in [
