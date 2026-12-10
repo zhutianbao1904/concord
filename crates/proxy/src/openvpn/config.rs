@@ -15,10 +15,6 @@ use crate::stack::Congestion;
 use crate::wireguard::config::{DnsServer, dns_server};
 
 const DEFAULT_MTU: usize = 1500;
-/// Over a TCP carrier every full-size packet is sealed to ~1557 bytes and split across two
-/// outer segments; 1280 seals to ~1337 and fits one segment, halving segment/ACK count on
-/// the carrier leg. An explicit `mtu` still wins.
-const DEFAULT_TCP_MTU: usize = 1280;
 const MIN_MTU: usize = 1280;
 const MAX_MTU: usize = 65_495;
 const TRANSITION_WINDOW: Duration = Duration::from_secs(3600);
@@ -174,10 +170,9 @@ impl Config {
         } else {
             data_ciphers.clone()
         };
-        let default_mtu = if opts.tcp { DEFAULT_TCP_MTU } else { DEFAULT_MTU };
         let mtu = match opts.mtu {
-            0 => default_mtu,
-            value => usize::try_from(value).unwrap_or(default_mtu),
+            0 => DEFAULT_MTU,
+            value => usize::try_from(value).unwrap_or(DEFAULT_MTU),
         };
         Ok(Config {
             server: Address::new(&opts.server, opts.port),

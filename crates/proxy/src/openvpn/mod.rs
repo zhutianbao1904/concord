@@ -17,7 +17,7 @@ mod tests;
 use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -30,14 +30,13 @@ use concord_config::proxy::{OpenVpnOpts, ProxyDef};
 use concord_net::dial_found;
 
 use self::config::Config;
-use self::tunnel::{Tunnel, watch_idle};
+use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info_for};
 use crate::session_slot::SessionSlot;
 use crate::stack::IpStream;
 
 pub(crate) struct Shared {
-    me: Weak<Shared>,
     info: OutboundInfo,
     egress: Egress,
     config: Arc<Config>,
@@ -72,20 +71,16 @@ impl Shared {
 
     async fn tunnel(&self, cx: &DialCx<'_>) -> io::Result<Arc<Tunnel>> {
         let limit = self.timeout(cx);
-        let fresh = std::sync::atomic::AtomicBool::new(false);
-        let tunnel = self
-            .slot
+        self.slot
             .offer(
                 cx,
                 Tunnel::usable,
                 async |cx| {
-                    let tunnel = bounded(
+                    bounded(
                         limit,
                         Tunnel::connect(&self.config, cx, &self.egress, &self.tasks),
                     )
-                    .await?;
-                    fresh.store(true, std::sync::atomic::Ordering::Relaxed);
-                    Ok(tunnel)
+                    .await
                 },
                 |tunnel| tunnel.close(),
             )
@@ -96,24 +91,7 @@ impl Shared {
                 } else {
                     context(err, "make OpenVPN handshake")
                 }
-            })?;
-        if fresh.load(std::sync::atomic::Ordering::Relaxed) {
-            let owner = self.me.clone();
-            watch_idle(&tunnel, &self.tasks, move |tunnel| {
-                if let Some(owner) = owner.upgrade() {
-                    owner.slot.forget(tunnel);
-                }
-                tunnel.close();
-            });
-        }
-        Ok(tunnel)
-    }
-
-    /// A tunnel whose inner TCP establishment times out is dead or pinned to a degraded
-    /// front; evict it so the next dial rebuilds instead of reusing it until ping-restart.
-    fn evict(&self, tunnel: &Arc<Tunnel>) {
-        self.slot.forget(tunnel);
-        tunnel.close();
+            })
     }
 }
 
@@ -168,21 +146,12 @@ impl Outbound for OpenVpn {
             }
         };
         let conn = match dst {
-            Address::Socket(addr) => open(*addr).await,
+            Address::Socket(addr) => open(*addr).await?,
             Address::Domain(host, _) => {
                 let found = tunnel
                     .lookup(shared, &*cx.env.resolver, host, cx.initiator)
                     .await?;
-                dial_found(cx, found, dst, shared.egress.version(), open).await
-            }
-        };
-        let conn = match conn {
-            Ok(conn) => conn,
-            Err(err) => {
-                if err.kind() == io::ErrorKind::TimedOut {
-                    shared.evict(&tunnel);
-                }
-                return Err(err);
+                dial_found(cx, found, dst, shared.egress.version(), open).await?
             }
         };
         Ok(Box::new(IpStream::new(conn, tunnel)))
@@ -238,8 +207,7 @@ pub(crate) fn build(
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     let config = Config::new(opts)?;
     Ok(Arc::new(OpenVpn {
-        shared: Arc::new_cyclic(|me| Shared {
-            me: me.clone(),
+        shared: Arc::new(Shared {
             info: info_for(def, OutboundKind::OpenVpn, &opts.server, opts.port, true),
             egress: Egress::new(&def.name, &def.common),
             config: Arc::new(config),
