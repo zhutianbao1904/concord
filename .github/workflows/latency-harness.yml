@@ -1,0 +1,61 @@
+name: latency-harness
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        default: '3'
+      sleep_secs:
+        default: '0'
+      nodes:
+        default: '家宽JP,家宽JP-2,家宽KR'
+      unified:
+        default: 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Fetch and trim subscription
+        env:
+          UNIFIED: ${{ inputs.unified }}
+        run: |
+          pip install -q pyyaml
+          curl -fsSL https://fast.yuwentao3.cc.cd/lite -o /tmp/lite.yaml
+          python3 - <<'PY'
+          import os, yaml
+          cfg = yaml.safe_load(open('/tmp/lite.yaml'))
+          proxies = cfg['proxies']
+          front = [p for p in proxies if p['type'] == 'vless']
+          home = [p for p in proxies if p['type'] == 'openvpn'][:6]
+          out = {
+              'mixed-port': 7890,
+              'mode': 'rule',
+              'log-level': 'warning',
+              'unified-delay': os.environ.get('UNIFIED') == 'true',
+              'proxies': front + home,
+              'proxy-groups': [
+                  {'name': 'GLOBAL', 'type': 'select',
+                   'proxies': [p['name'] for p in front + home]},
+              ],
+              'rules': ['MATCH,GLOBAL'],
+          }
+          yaml.safe_dump(out, open('/tmp/harness.yaml', 'w'), allow_unicode=True)
+          print('nodes:', [p['name'] for p in front + home])
+          PY
+      - name: Run latency harness
+        env:
+          LATENCY_CONFIG: /tmp/harness.yaml
+          LATENCY_NODES: ${{ inputs.nodes }}
+          LATENCY_ROUNDS: ${{ inputs.rounds }}
+          LATENCY_SLEEP_SECS: ${{ inputs.sleep_secs }}
+        run: |
+          cargo test -p concord-engine --test latency_harness --release -- --ignored --nocapture 2>&1 | tee /tmp/harness.log
+          grep '^LATENCY' /tmp/harness.log || true
