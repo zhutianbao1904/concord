@@ -57,9 +57,9 @@ jobs:
       - name: Run latency harness
         env:
           LATENCY_CONFIG: /tmp/harness.yaml
-          LATENCY_NODES: ${{ inputs.nodes }}
-          LATENCY_ROUNDS: ${{ inputs.rounds }}
-          LATENCY_SLEEP_SECS: ${{ inputs.sleep_secs }}
+          LATENCY_NODES: ${{ inputs.nodes || '家宽JP,家宽JP-2,家宽KR' }}
+          LATENCY_ROUNDS: ${{ inputs.rounds || '4' }}
+          LATENCY_SLEEP_SECS: ${{ inputs.sleep_secs || '0' }}
         run: |
           cargo test -p concord-engine --test latency_harness --release -- --ignored --nocapture 2>&1 | tee /tmp/harness.log
           grep '^LATENCY' /tmp/harness.log || true
