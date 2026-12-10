@@ -30,13 +30,15 @@ jobs:
           UNIFIED: ${{ inputs.unified }}
         run: |
           pip install -q pyyaml
-          curl -fsSL https://fast.yuwentao3.cc.cd/lite -o /tmp/lite.yaml
+          curl -fsSL --retry 5 --retry-delay 5 https://fast.yuwentao3.cc.cd/lite -o /tmp/lite.yaml || curl -fsSL --retry 5 --retry-delay 5 'https://cfnext.yuwentao3.cc.cd/e508f13a-ff22-4880-8d4b-a619a799c098/sub/clash' -o /tmp/lite.yaml
           python3 - <<'PY'
           import os, yaml
           cfg = yaml.safe_load(open('/tmp/lite.yaml'))
           proxies = cfg['proxies']
           front = [p for p in proxies if p['type'] == 'vless']
           home = [p for p in proxies if p['type'] == 'openvpn'][:6]
+          for p in home:
+              p['dialer-proxy'] = front[0]['name']
           out = {
               'mixed-port': 7890,
               'mode': 'rule',
